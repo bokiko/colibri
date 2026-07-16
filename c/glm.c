@@ -1092,6 +1092,12 @@ static int g_expert_budget=0; /* EXPERT_BUDGET=N -> cap distinct experts loaded 
                                * lowest-gate-weight experts from the cross-position union. MoE-Spec
                                * (arXiv 2602.16052): top-32 of 64 capture 93% routing weight. */
 static int64_t g_budget_dropped=0; /* total experts dropped by EXPERT_BUDGET across all layers */
+static int g_budget_freeze=1;  /* #303: dentro lo scope di speculazione la scelta del budget e'
+                                * residency-blind (funzione pura del routing) cosi' draft e verifica
+                                * vedono la stessa funzione. 0 = legacy (miss-aware anche in scope).
+                                * EN: #303: inside the speculation scope the budget choice is
+                                * residency-blind (a pure function of routing) so draft and verify
+                                * see the same function. 0 = legacy (miss-aware even in scope). */
 /* CACHE_ROUTE (paper 2412.00099 max-rank): opt-in only. Keep true top-J always;
  * fill remaining slots preferring pin∪LRU experts ranked within top-M (or mass ROUTE_P). */
 static int g_cache_route=0;
@@ -2871,9 +2877,20 @@ static void moe(Model *m, Layer *l, int layer, float *x, int S, float *out, int 
             int e=idxs[(int64_t)s*K+kk];
             for(int j=0;j<nu;j++) if(uniq[j]==e){ wsum[j]+=ws[(int64_t)s*K+kk]; break; }
         }
+        /* #303: dentro lo scope di speculazione (#294) la decisione deve essere una
+         * funzione PURA del routing — la scansione di residenza rende i sopravvissuti
+         * dipendenti dallo stato cache al momento del forward: draft e verifica
+         * calcolano funzioni diverse e l'acceptance MTP crolla (#220).
+         * BUDGET_FREEZE=1 (default): in scope la scelta e' residency-blind.
+         * EN: #303: inside the speculation scope (#294) the decision must be a PURE
+         * function of routing — the residency scan makes survivors depend on cache
+         * state at forward time: draft and verify compute different functions and MTP
+         * acceptance collapses (#220). BUDGET_FREEZE=1 (default): residency-blind
+         * choice inside the scope. BUDGET_FREEZE=0: legacy everywhere (A/B). */
+        int frozen = g_budget_freeze && spec_pinned();
         /* residency pre-scan: which experts are already in pin or ecache (hits)? */
         unsigned char *is_hit=calloc(nu,1); int nhits=0;
-        for(int j=0;j<nu;j++){ int eid=uniq[j];
+        if(!frozen) for(int j=0;j<nu;j++){ int eid=uniq[j];
             int found=0;
             ESlot *P=m->pin[layer];
             for(int z=0;z<m->npin[layer];z++) if(P[z].eid==eid){ found=1; break; }
@@ -5780,6 +5797,7 @@ int main(int argc, char **argv){
      * finora non ha un punto in cui sia insieme piu' veloce e corretta. Riaccenderlo
      * di default richiede una misura di qualita' accanto a quella di velocita'. */
     g_expert_budget = getenv("EXPERT_BUDGET")?atoi(getenv("EXPERT_BUDGET")):0;
+    g_budget_freeze = getenv("BUDGET_FREEZE")?atoi(getenv("BUDGET_FREEZE")):1; /* #303 */
     if(g_expert_budget>0 && !getenv("EXPERT_BUDGET_EXPERIMENTAL")){
         fprintf(stderr,"[EXPERT_BUDGET] ignored: measured empty operating window (issue #303).\n"
             "[EXPERT_BUDGET] every tested setting is either no faster or no longer coherent:\n"
